@@ -6,12 +6,27 @@
     android:fitsSystemWindows="true"
     android:padding="12dp">
 
-    <!-- 相机预览：实时 / 拍照模式用；相册模式下它是黑的，不用管 -->
+    <!-- 相机预览：实时 / 拍照模式用；相册模式下它是黑的，不用管
+         高度由代码控制（可拖动分隔线调，位置存本地），这里 360dp 只是占位 -->
     <androidx.camera.view.PreviewView
         android:id="@+id/previewView"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
+        android:layout_height="360dp" />
+
+    <!-- 可拖动分隔线：上下拖，调预览区和下面区域的大小 -->
+    <FrameLayout
+        android:id="@+id/dragHandle"
+        android:layout_width="match_parent"
+        android:layout_height="16dp"
+        android:layout_marginTop="8dp"
+        android:background="#E0E0E0">
+
+        <View
+            android:layout_width="64dp"
+            android:layout_height="5dp"
+            android:layout_gravity="center"
+            android:background="@drawable/drag_grip" />
+    </FrameLayout>
 
     <!-- 对比区：一条对比文本 + 三个勾选，改动即保存 -->
     <LinearLayout

@@ -90,6 +90,64 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
+            android:text="画面显示：平板倒着装在支架上时，打开这个开关，预览画面转 180° 再显示，拍照识别也会转正后再认。"
+            android:textSize="14sp" />
+
+        <CheckBox
+            android:id="@+id/cbRotate180"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="画面旋转 180°"
+            android:textSize="14sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="语音播报：识别出对比结论时读出来（只在结论变化时读一次）。"
+            android:textSize="14sp" />
+
+        <CheckBox
+            android:id="@+id/cbVoiceEnabled"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="语音播报"
+            android:textSize="14sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:layout_marginTop="4dp">
+
+            <Button
+                android:id="@+id/btnTestVoiceYes"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="试听包含" />
+
+            <Button
+                android:id="@+id/btnTestVoiceNo"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="试听不包含" />
+
+            <Button
+                android:id="@+id/btnCheckVoice"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="检测语音" />
+        </LinearLayout>
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
             android:text="测试：贴一段识别出来的文字，点测试，看按当前规则能解析出什么（不用保存也能测）。"
             android:textSize="14sp" />
 

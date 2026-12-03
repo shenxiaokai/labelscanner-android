@@ -10,16 +10,19 @@ import android.graphics.Matrix
 import android.graphics.Rect
 import android.graphics.YuvImage
 import android.net.Uri
+import android.media.AudioAttributes
+import android.media.SoundPool
 import android.os.Bundle
-import android.speech.tts.TextToSpeech
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
 import android.view.View
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
+import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -39,7 +42,6 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.io.File
-import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -100,11 +102,20 @@ private var changeStart = 0
 private var changeCount = 0
 private var updatingCompare = false
 
-// ---- 语音播报 ----
-private var tts: TextToSpeech? = null
-private var ttsReady = false
-private var chineseAvailable = false
+// ---- 语音播报：预录音，包含读“正确”，不包含读“不正确” ----
+private var soundPool: SoundPool? = null
+private var soundCorrect = 0
+private var soundIncorrect = 0
+private var soundsLoaded = 0
 private var lastSpokenVerdict: Boolean? = null
+
+// ---- 可拖动分隔线：调预览区和下面区域的大小，位置存本地 ----
+private lateinit var dragHandle: View
+private val previewMinDp = 200
+private val belowMinDp = 150
+private val dragHandleDp = 16
+private var dragStartY = 0f
+private var dragStartHeightPx = 0
 
 // ---- 对比文本框的监听：保存 + 扫码枪自动清空 ----
 private val compareWatcher = object : TextWatcher {
@@ -209,6 +220,10 @@ logExecutor = Executors.newSingleThreadExecutor()
 // 启动时按保留天数清一次过期日志，后台做，不卡界面
 logExecutor.execute { LogStore.cleanup(this) }
 applyPreviewRotation()
+dragHandle = findViewById(R.id.dragHandle)
+setupDragHandle()
+// 等第一次布局完再按保存的高度调预览，之前先用 XML 里的占位高度
+previewView.post { applySavedPreviewHeight() }
 
 // ---- 对比区：恢复上次保存的值，改动即保存 ----
 etCompare.setText(compareText)
@@ -249,18 +264,21 @@ btnHistory.setOnClickListener {
 startActivity(Intent(this, HistoryActivity::class.java))
 }
 
-// 语音播报：初始化是异步的，就绪后才能读
-tts = TextToSpeech(this) { status ->
-if (status == TextToSpeech.SUCCESS) {
-val res = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
-?: TextToSpeech.LANG_NOT_SUPPORTED
-chineseAvailable = (res == TextToSpeech.LANG_AVAILABLE ||
-res == TextToSpeech.LANG_COUNTRY_AVAILABLE)
-ttsReady = true
-} else {
-ttsReady = false
+// 语音播报：预录音，加载是异步的，两个都加载完才能播
+soundPool = SoundPool.Builder()
+.setMaxStreams(1)
+.setAudioAttributes(
+AudioAttributes.Builder()
+.setUsage(AudioAttributes.USAGE_NOTIFICATION)
+.setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+.build()
+)
+.build()
+soundPool?.setOnLoadCompleteListener { _, _, status ->
+if (status == 0) soundsLoaded++
 }
-}
+soundCorrect = soundPool?.load(this, R.raw.voice_correct, 1) ?: 0
+soundIncorrect = soundPool?.load(this, R.raw.voice_incorrect, 1) ?: 0
 }
 
 override fun onResume() {
@@ -594,11 +612,74 @@ private fun applyPreviewRotation() {
 previewView.rotation = if (rotate180) 180f else 0f
 }
 
+// ================= 可拖动分隔线：调预览区和下面区域的大小 =================
+
+private fun setupDragHandle() {
+dragHandle.setOnTouchListener { _, event ->
+when (event.action) {
+MotionEvent.ACTION_DOWN -> {
+dragStartY = event.rawY
+dragStartHeightPx = previewView.height
+true
+}
+MotionEvent.ACTION_MOVE -> {
+setPreviewHeightPx((dragStartHeightPx + (event.rawY - dragStartY)).toInt())
+true
+}
+MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+savePreviewHeightPx(previewView.height)
+true
+}
+else -> false
+}
+}
+}
+
+private fun dpToPx(dp: Int): Int {
+return (dp * resources.displayMetrics.density).toInt()
+}
+
+private fun applySavedPreviewHeight() {
+val savedDp = prefs.getInt("preview_height_dp", -1)
+val heightDp = if (savedDp > 0) savedDp else defaultPreviewHeightDp()
+setPreviewHeightPx(dpToPx(heightDp))
+}
+
+// 首次默认值：屏幕高度的约 45%
+private fun defaultPreviewHeightDp(): Int {
+val screenHeightDp = resources.displayMetrics.heightPixels / resources.displayMetrics.density
+return (screenHeightDp * 0.45f).toInt()
+}
+
+// 预览高度范围：最少 200dp；最大不超过屏幕减掉下面区域最少 150dp、拖动条和根布局上下边距
+private fun previewHeightRangePx(): IntRange {
+val parent = previewView.parent as? View
+val availablePx = if (parent != null && parent.height > 0) parent.height
+else resources.displayMetrics.heightPixels
+val maxPx = availablePx - dpToPx(belowMinDp + dragHandleDp + 24)
+val minPx = dpToPx(previewMinDp)
+return minPx..maxOf(maxPx, minPx)
+}
+
+private fun setPreviewHeightPx(heightPx: Int) {
+val clamped = heightPx.coerceIn(previewHeightRangePx())
+val lp = previewView.layoutParams
+lp.height = clamped
+if (lp is LinearLayout.LayoutParams) lp.weight = 0f
+previewView.layoutParams = lp
+}
+
+private fun savePreviewHeightPx(heightPx: Int) {
+val dp = (heightPx / resources.displayMetrics.density).toInt()
+prefs.edit().putInt("preview_height_dp", dp).apply()
+}
+
 private fun speakVerdict(matched: Boolean) {
-if (!voiceEnabled || !ttsReady || !chineseAvailable) return
+if (!voiceEnabled || soundsLoaded < 2) return
 if (lastSpokenVerdict == matched) return
 lastSpokenVerdict = matched
-tts?.speak(if (matched) "包含" else "不包含", TextToSpeech.QUEUE_FLUSH, null, "verdict")
+val soundId = if (matched) soundCorrect else soundIncorrect
+if (soundId != 0) soundPool?.play(soundId, 1f, 1f, 1, 0, 1f)
 }
 
 override fun onDestroy() {
@@ -607,6 +688,6 @@ textRecognizer.close()
 barcodeScanner.close()
 cameraExecutor.shutdown()
 logExecutor.shutdown()
-tts?.shutdown()
+soundPool?.release()
 }
 }

@@ -11,10 +11,12 @@ import android.graphics.Rect
 import android.graphics.YuvImage
 import android.net.Uri
 import android.os.Bundle
+import android.speech.tts.TextToSpeech
 import android.text.Editable
 import android.text.TextWatcher
 import android.util.Log
 import android.view.View
+import android.view.KeyEvent
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -37,6 +39,7 @@ import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -87,6 +90,75 @@ private val compareText: String get() = prefs.getString("compare_text", "")?: ""
 private val caseSensitive: Boolean get() = prefs.getBoolean("compare_case", false)
 private val ignoreSpaceHyphen: Boolean get() = prefs.getBoolean("compare_ignore", true)
 private val onlyParsed: Boolean get() = prefs.getBoolean("compare_only_parsed", false)
+private val rotate180: Boolean get() = prefs.getBoolean("rotate_180", false)
+private val voiceEnabled: Boolean get() = prefs.getBoolean("voice_enabled", false)
+
+// ---- 扫码枪自动清空：回车武装 + 800ms 间隔兜底 ----
+private var scanArmed = false
+private var lastCompareChangeMs = 0L
+private var changeStart = 0
+private var changeCount = 0
+private var updatingCompare = false
+
+// ---- 语音播报 ----
+private var tts: TextToSpeech? = null
+private var ttsReady = false
+private var chineseAvailable = false
+private var lastSpokenVerdict: Boolean? = null
+
+// ---- 对比文本框的监听：保存 + 扫码枪自动清空 ----
+private val compareWatcher = object : TextWatcher {
+override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+changeStart = start
+changeCount = count
+}
+override fun afterTextChanged(s: Editable?) {
+if (updatingCompare) return
+val raw = s.toString()
+// 枪带回车后缀时，进来的会是换行符：去掉它并武装
+if (raw.contains("\n") || raw.contains("\r")) {
+val cleaned = raw.replace("\n", "").replace("\r", "")
+scanArmed = true
+setCompareTextProgrammatic(cleaned)
+lastCompareChangeMs = System.currentTimeMillis()
+return
+}
+// 纯删除（退格）：是手动改字，不是新一枪，解除武装
+if (changeCount == 0) {
+scanArmed = false
+lastCompareChangeMs = System.currentTimeMillis()
+prefs.edit().putString("compare_text", raw).apply()
+return
+}
+val now = System.currentTimeMillis()
+val gap = now - lastCompareChangeMs
+// 新的一枪：已武装，或（没武装但停了 800ms 以上、且这次一下子多进 2 个字符以上）
+val isNewScan = raw.isNotEmpty() &&
+(scanArmed || (gap > 800 && changeCount >= 2))
+if (isNewScan) {
+val end = minOf(changeStart + changeCount, raw.length)
+val newPart = if (changeStart < raw.length) raw.substring(changeStart, end) else raw
+scanArmed = false
+setCompareTextProgrammatic(newPart)
+lastCompareChangeMs = now
+return
+}
+lastCompareChangeMs = now
+prefs.edit().putString("compare_text", raw).apply()
+}
+}
+
+// 代码里改对比文本用这个：先摘掉监听再设值，避免触发上面的清空逻辑。
+private fun setCompareTextProgrammatic(text: String) {
+updatingCompare = true
+etCompare.removeTextChangedListener(compareWatcher)
+etCompare.setText(text)
+etCompare.setSelection(text.length)
+etCompare.addTextChangedListener(compareWatcher)
+updatingCompare = false
+prefs.edit().putString("compare_text", text).apply()
+}
 
 // ---- 1. 相册选图 ----
 private val pickImageLauncher =
@@ -136,19 +208,20 @@ logExecutor = Executors.newSingleThreadExecutor()
 
 // 启动时按保留天数清一次过期日志，后台做，不卡界面
 logExecutor.execute { LogStore.cleanup(this) }
+applyPreviewRotation()
 
 // ---- 对比区：恢复上次保存的值，改动即保存 ----
 etCompare.setText(compareText)
 cbCaseSensitive.isChecked = caseSensitive
 cbIgnoreSpaceHyphen.isChecked = ignoreSpaceHyphen
 cbOnlyParsed.isChecked = onlyParsed
-etCompare.addTextChangedListener(object: TextWatcher {
-override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-override fun afterTextChanged(s: Editable?) {
-prefs.edit().putString("compare_text", s.toString()).apply()
+etCompare.addTextChangedListener(compareWatcher)
+etCompare.setOnKeyListener { _, keyCode, event ->
+if (keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN) {
+scanArmed = true
+true
+} else false
 }
-})
 cbCaseSensitive.setOnCheckedChangeListener { _, v ->
 prefs.edit().putBoolean("compare_case", v).apply()
 }
@@ -175,6 +248,25 @@ startActivity(Intent(this, SettingsActivity::class.java))
 btnHistory.setOnClickListener {
 startActivity(Intent(this, HistoryActivity::class.java))
 }
+
+// 语音播报：初始化是异步的，就绪后才能读
+tts = TextToSpeech(this) { status ->
+if (status == TextToSpeech.SUCCESS) {
+val res = tts?.setLanguage(Locale.SIMPLIFIED_CHINESE)
+?: TextToSpeech.LANG_NOT_SUPPORTED
+chineseAvailable = (res == TextToSpeech.LANG_AVAILABLE ||
+res == TextToSpeech.LANG_COUNTRY_AVAILABLE)
+ttsReady = true
+} else {
+ttsReady = false
+}
+}
+}
+
+override fun onResume() {
+super.onResume()
+// 从设置页回来要立即生效
+applyPreviewRotation()
 }
 
 private fun requestCameraOrRun(action: String) {
@@ -209,13 +301,19 @@ capture.takePicture(output, cameraExecutor,
 object: ImageCapture.OnImageSavedCallback {
 override fun onImageSaved(output: ImageCapture.OutputFileResults) {
 // 拍完暂停实时识别，只出拍照这一张的结果
-runOnUiThread { stopCamera()}
-val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+runOnUiThread { stopCamera(); etCompare.requestFocus() }
+var bitmap = BitmapFactory.decodeFile(file.absolutePath)
 ?: run {
 runOnUiThread {
 Toast.makeText(this@MainActivity, "照片读取失败", Toast.LENGTH_SHORT).show()
 }
 return
+}
+// 平板倒装且开了 180°：把照片转正再识别，日志里存的也是正的图
+if (rotate180) {
+val matrix = Matrix()
+matrix.postRotate(180f)
+bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
 }
 runOnUiThread { tvResult.text = "识别中……"}
 recognizeBitmap(bitmap, "拍照")
@@ -280,12 +378,14 @@ val target = compareText.trim()
 val matched = verdictFor(fullText, parsed)
 if (matched == null) {
 tvVerdict.visibility = View.GONE
+lastSpokenVerdict = null
 } else {
 tvVerdict.visibility = View.VISIBLE
 tvVerdict.text = if (matched) "✅ 包含 $target" else "❌ 不包含 $target"
 tvVerdict.setBackgroundColor(
 if (matched) 0xFFC8E6C9.toInt() else 0xFFFFCDD2.toInt()
 )
+speakVerdict(matched)
 }
 tvResult.text = displayText
 }
@@ -425,6 +525,7 @@ preview, imageCapture, analysis
 )
 isScanning = true
 btnCamera.text = "停止识别"
+etCompare.requestFocus()
 tvResult.text = "相机已启动，把标签对准画面……"
 if (captureAfterStart) {
 captureAfterStart = false
@@ -489,11 +590,23 @@ logNow("实时", bmp, visionText.text, parsedMap, emptyList(), verdict)
 }
 }
 
+private fun applyPreviewRotation() {
+previewView.rotation = if (rotate180) 180f else 0f
+}
+
+private fun speakVerdict(matched: Boolean) {
+if (!voiceEnabled || !ttsReady || !chineseAvailable) return
+if (lastSpokenVerdict == matched) return
+lastSpokenVerdict = matched
+tts?.speak(if (matched) "包含" else "不包含", TextToSpeech.QUEUE_FLUSH, null, "verdict")
+}
+
 override fun onDestroy() {
 super.onDestroy()
 textRecognizer.close()
 barcodeScanner.close()
 cameraExecutor.shutdown()
 logExecutor.shutdown()
+tts?.shutdown()
 }
 }

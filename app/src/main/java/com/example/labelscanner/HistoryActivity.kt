@@ -91,7 +91,7 @@ class HistoryActivity : AppCompatActivity() {
             val exp = r.fields["EXP Date"] ?: ""
             val serial = r.fields["Serial No."] ?: ""
             val mark = if (r.verdict == "包含") "包含" else "不包含"
-            "$time ${r.source} $mark #${r.seq} EXP $exp 序列 $serial"
+            "$time ${r.source} $mark #${r.seq} EXP $exp 序列 $serial 对比 ${r.compareText}"
         }
         lvRecords.adapter = ArrayAdapter(
             this, android.R.layout.simple_list_item_1, summaries
@@ -114,8 +114,8 @@ class HistoryActivity : AppCompatActivity() {
         val sb = StringBuilder()
         sb.append("时间：").append(record.time).append("\n")
         sb.append("来源：").append(record.source).append("\n")
-        sb.append("结论：").append(record.verdict)
-            .append("（对比文本：").append(record.compareText).append("）\n")
+        sb.append("结论：").append(record.verdict).append("\n")
+        sb.append("对比文本：").append(record.compareText).append("\n")
         for ((name, value) in record.fields) {
             sb.append(name).append(": ").append(value).append("\n")
         }

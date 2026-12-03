@@ -1,0 +1,132 @@
+package com.example.labelscanner
+
+import android.os.Bundle
+import android.view.LayoutInflater
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+
+/**
+ * 字段解析设置页：字段名 / 正则 / 启用开关都能改，可新增、可删除。
+ * 保存时逐条校验正则，写错的那条会提示，不保存错误配置。
+ * 底部测试框：贴一段识别出来的文字，点测试，马上看按当前规则能解析出什么。
+ */
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var llRules: LinearLayout
+    private lateinit var etTest: EditText
+    private lateinit var tvTestResult: TextView
+    private lateinit var cbLogEnabled: CheckBox
+    private lateinit var etRetentionDays: EditText
+
+    // 每行 UI 的引用，保存时从这里取值
+    private data class RowViews(
+        val etName: EditText, val etPattern: EditText,
+        val cbEnabled: CheckBox, val btnDelete: Button
+    )
+    private val rows = mutableListOf<RowViews>()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.activity_settings)
+
+        llRules = findViewById(R.id.llRules)
+        etTest = findViewById(R.id.etTest)
+        tvTestResult = findViewById(R.id.tvTestResult)
+        cbLogEnabled = findViewById(R.id.cbLogEnabled)
+        etRetentionDays = findViewById(R.id.etRetentionDays)
+
+        for (rule in ConfigStore.load(this)) addRow(rule)
+
+        // 日志设置：读上次保存的值
+        cbLogEnabled.isChecked = LogStore.isEnabled(this)
+        etRetentionDays.setText(LogStore.retentionDays(this).toString())
+
+        findViewById<Button>(R.id.btnAdd).setOnClickListener {
+            addRow(FieldRule("新字段", """关键词:?\s*(.+)"""))
+        }
+        findViewById<Button>(R.id.btnSave).setOnClickListener { saveRules() }
+        findViewById<Button>(R.id.btnRestore).setOnClickListener {
+            rows.clear()
+            llRules.removeAllViews()
+            for (rule in ConfigStore.defaults()) addRow(rule)
+            Toast.makeText(this, "已恢复默认 7 个字段，点保存生效", Toast.LENGTH_SHORT).show()
+        }
+        findViewById<Button>(R.id.btnTest).setOnClickListener { testRules() }
+    }
+
+    private fun addRow(rule: FieldRule) {
+        val view = LayoutInflater.from(this)
+            .inflate(R.layout.item_field_rule, llRules, false)
+        val row = RowViews(
+            etName = view.findViewById(R.id.etName),
+            etPattern = view.findViewById(R.id.etPattern),
+            cbEnabled = view.findViewById(R.id.cbEnabled),
+            btnDelete = view.findViewById(R.id.btnDelete)
+        )
+        row.etName.setText(rule.name)
+        row.etPattern.setText(rule.pattern)
+        row.cbEnabled.isChecked = rule.enabled
+        row.btnDelete.setOnClickListener {
+            rows.remove(row)
+            llRules.removeView(view)
+        }
+        rows.add(row)
+        llRules.addView(view)
+    }
+
+    private fun collectRules(): List<FieldRule>? {
+        val list = mutableListOf<FieldRule>()
+        for ((index, row) in rows.withIndex()) {
+            val name = row.etName.text.toString().trim()
+            val pattern = row.etPattern.text.toString().trim()
+            if (name.isEmpty() && pattern.isEmpty()) continue // 空行直接跳过
+            if (name.isEmpty()) {
+                Toast.makeText(this, "第 ${index + 1} 行字段名不能为空", Toast.LENGTH_SHORT).show()
+                return null
+            }
+            if (pattern.isEmpty()) {
+                Toast.makeText(this, "第 ${index + 1} 行正则不能为空", Toast.LENGTH_SHORT).show()
+                return null
+            }
+            try {
+                Regex(pattern)
+            } catch (e: Exception) {
+                Toast.makeText(this, "第 ${index + 1} 行正则无效：${e.message}", Toast.LENGTH_LONG).show()
+                return null
+            }
+            list.add(FieldRule(name, pattern, row.cbEnabled.isChecked))
+        }
+        if (list.isEmpty()) {
+            Toast.makeText(this, "至少保留一条规则", Toast.LENGTH_SHORT).show()
+            return null
+        }
+        return list
+    }
+
+    private fun saveRules() {
+        val rules = collectRules() ?: return
+        ConfigStore.save(this, rules)
+        // 日志设置和规则一起保存，保存完马上按保留天数清一次
+        LogStore.setEnabled(this, cbLogEnabled.isChecked)
+        val days = etRetentionDays.text.toString().trim().toIntOrNull() ?: 90
+        LogStore.setRetentionDays(this, days.coerceAtLeast(0))
+        Thread { LogStore.cleanup(this) }.start()
+        Toast.makeText(this, "已保存，共 ${rules.size} 条规则", Toast.LENGTH_SHORT).show()
+        finish()
+    }
+
+    private fun testRules() {
+        val rules = collectRules() ?: return
+        val text = etTest.text.toString()
+        if (text.isBlank()) {
+            Toast.makeText(this, "先在测试框里贴一段识别文字", Toast.LENGTH_SHORT).show()
+            return
+        }
+        tvTestResult.text = ConfigStore.parse(text, rules)
+    }
+}

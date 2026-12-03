@@ -1,0 +1,499 @@
+package com.example.labelscanner
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
+import android.graphics.Matrix
+import android.graphics.Rect
+import android.graphics.YuvImage
+import android.net.Uri
+import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
+import android.util.Log
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.EditText
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import java.io.ByteArrayOutputStream
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.core.content.ContextCompat
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
+import java.io.File
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+
+/**
+* v2：保留 v1 的相册识别 + 实时识别，新增三项
+* 1) 拍照按钮：CameraX ImageCapture，拍完暂停实时识别，走同一套识别流程
+* 2) 字段解析可配置：规则存在本地，设置页可改，解析时读配置不再读死代码
+* 3) 对比文本：主界面输入一条，三个勾选（区分大小写 / 忽略空格和横杠 / 仅比对解析字段），
+* 每次识别完先出 ✅/❌ 结论条
+*
+* 识别器只创建一次（onCreate 建，onDestroy close），不要每帧 new。
+*/
+class MainActivity: AppCompatActivity() {
+
+private lateinit var previewView: PreviewView
+private lateinit var tvResult: TextView
+private lateinit var tvVerdict: TextView
+private lateinit var btnGallery: Button
+private lateinit var btnPhoto: Button
+private lateinit var btnCamera: Button
+private lateinit var btnSettings: Button
+private lateinit var btnHistory: Button
+private lateinit var etCompare: EditText
+private lateinit var cbCaseSensitive: CheckBox
+private lateinit var cbIgnoreSpaceHyphen: CheckBox
+private lateinit var cbOnlyParsed: CheckBox
+
+// ---- ML Kit 识别器：建一次，全程复用 ----
+private val textRecognizer =
+TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
+private val barcodeScanner = BarcodeScanning.getClient()
+
+private var cameraProvider: ProcessCameraProvider? = null
+private var imageCapture: ImageCapture? = null
+private var isScanning = false
+private var captureAfterStart = false // 相机还没开时点了拍照：开好后自动拍一张
+private var lastAnalyzedMs = 0L
+private lateinit var cameraExecutor: ExecutorService
+private lateinit var logExecutor: ExecutorService
+
+// ---- 日志去重：实时模式下结论和解析内容都没变就不重复记 ----
+private var lastLoggedVerdict: Boolean? = null
+private var lastLoggedParsed: String? = null
+
+// ---- 对比配置存在本地，重启 App 还在 ----
+private val prefs by lazy { getSharedPreferences("label_scanner", MODE_PRIVATE)}
+private val compareText: String get() = prefs.getString("compare_text", "")?: ""
+private val caseSensitive: Boolean get() = prefs.getBoolean("compare_case", false)
+private val ignoreSpaceHyphen: Boolean get() = prefs.getBoolean("compare_ignore", true)
+private val onlyParsed: Boolean get() = prefs.getBoolean("compare_only_parsed", false)
+
+// ---- 1. 相册选图 ----
+private val pickImageLauncher =
+registerForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+uri?: return@registerForActivityResult
+val bitmap = uriToBitmap(uri)?: run {
+Toast.makeText(this, "图片读取失败", Toast.LENGTH_SHORT).show()
+return@registerForActivityResult
+}
+tvResult.text = "识别中……"
+recognizeBitmap(bitmap, "打开图片")
+}
+
+// ---- 2. 相机权限：拍照和实时共用同一个权限请求 ----
+private var pendingActionAfterPermission: String? = null // "photo" 或 "live"
+private val requestCameraPermissionLauncher =
+registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+if (!granted) {
+Toast.makeText(this, "没有相机权限，无法拍照或实时识别", Toast.LENGTH_SHORT).show()
+return@registerForActivityResult
+}
+when (pendingActionAfterPermission) {
+"photo" -> startCamera(takePhotoAfterStart = true)
+else -> startCamera()
+}
+pendingActionAfterPermission = null
+}
+
+override fun onCreate(savedInstanceState: Bundle?) {
+super.onCreate(savedInstanceState)
+setContentView(R.layout.activity_main)
+
+previewView = findViewById(R.id.previewView)
+tvResult = findViewById(R.id.tvResult)
+tvVerdict = findViewById(R.id.tvVerdict)
+btnGallery = findViewById(R.id.btnGallery)
+btnPhoto = findViewById(R.id.btnPhoto)
+btnCamera = findViewById(R.id.btnCamera)
+btnSettings = findViewById(R.id.btnSettings)
+btnHistory = findViewById(R.id.btnHistory)
+etCompare = findViewById(R.id.etCompare)
+cbCaseSensitive = findViewById(R.id.cbCaseSensitive)
+cbIgnoreSpaceHyphen = findViewById(R.id.cbIgnoreSpaceHyphen)
+cbOnlyParsed = findViewById(R.id.cbOnlyParsed)
+cameraExecutor = Executors.newSingleThreadExecutor()
+logExecutor = Executors.newSingleThreadExecutor()
+
+// 启动时按保留天数清一次过期日志，后台做，不卡界面
+logExecutor.execute { LogStore.cleanup(this) }
+
+// ---- 对比区：恢复上次保存的值，改动即保存 ----
+etCompare.setText(compareText)
+cbCaseSensitive.isChecked = caseSensitive
+cbIgnoreSpaceHyphen.isChecked = ignoreSpaceHyphen
+cbOnlyParsed.isChecked = onlyParsed
+etCompare.addTextChangedListener(object: TextWatcher {
+override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+override fun afterTextChanged(s: Editable?) {
+prefs.edit().putString("compare_text", s.toString()).apply()
+}
+})
+cbCaseSensitive.setOnCheckedChangeListener { _, v ->
+prefs.edit().putBoolean("compare_case", v).apply()
+}
+cbIgnoreSpaceHyphen.setOnCheckedChangeListener { _, v ->
+prefs.edit().putBoolean("compare_ignore", v).apply()
+}
+cbOnlyParsed.setOnCheckedChangeListener { _, v ->
+prefs.edit().putBoolean("compare_only_parsed", v).apply()
+}
+findViewById<Button>(R.id.btnClearCompare).setOnClickListener {
+etCompare.setText("")
+tvVerdict.visibility = View.GONE
+}
+
+btnGallery.setOnClickListener { pickImageLauncher.launch("image/*")}
+btnPhoto.setOnClickListener { onPhotoClicked()}
+btnCamera.setOnClickListener {
+if (isScanning) stopCamera()
+else requestCameraOrRun("live")
+}
+btnSettings.setOnClickListener {
+startActivity(Intent(this, SettingsActivity::class.java))
+}
+btnHistory.setOnClickListener {
+startActivity(Intent(this, HistoryActivity::class.java))
+}
+}
+
+private fun requestCameraOrRun(action: String) {
+if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA)
+== PackageManager.PERMISSION_GRANTED
+) {
+if (action == "photo") startCamera(takePhotoAfterStart = true) else startCamera()
+} else {
+pendingActionAfterPermission = action
+requestCameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+}
+}
+
+// ================= 拍照模式：ImageCapture =================
+
+private fun onPhotoClicked() {
+if (imageCapture == null) {
+// 相机还没开：先开相机，开好后自动拍一张
+Toast.makeText(this, "正在启动相机……", Toast.LENGTH_SHORT).show()
+requestCameraOrRun("photo")
+} else {
+takePhoto()
+}
+}
+
+private fun takePhoto() {
+val capture = imageCapture?: return
+val file = File(cacheDir, "photo_${System.currentTimeMillis()}.jpg")
+val output = ImageCapture.OutputFileOptions.Builder(file).build()
+tvResult.text = "拍照中……"
+capture.takePicture(output, cameraExecutor,
+object: ImageCapture.OnImageSavedCallback {
+override fun onImageSaved(output: ImageCapture.OutputFileResults) {
+// 拍完暂停实时识别，只出拍照这一张的结果
+runOnUiThread { stopCamera()}
+val bitmap = BitmapFactory.decodeFile(file.absolutePath)
+?: run {
+runOnUiThread {
+Toast.makeText(this@MainActivity, "照片读取失败", Toast.LENGTH_SHORT).show()
+}
+return
+}
+runOnUiThread { tvResult.text = "识别中……"}
+recognizeBitmap(bitmap, "拍照")
+}
+
+override fun onError(exception: ImageCaptureException) {
+runOnUiThread {
+Toast.makeText(this@MainActivity, "拍照失败：${exception.message}", Toast.LENGTH_SHORT).show()
+}
+Log.e("LabelScanner", "拍照失败", exception)
+}
+})
+}
+
+// ================= 识别：相册和拍照共用同一套 =================
+
+private fun recognizeBitmap(bitmap: Bitmap, source: String) {
+val image = InputImage.fromBitmap(bitmap, 0) // 0 = 图片本身就是正的，不旋转
+textRecognizer.process(image)
+.addOnSuccessListener { visionText ->
+val rules = ConfigStore.load(this)
+val parsedMap = ConfigStore.parseMap(visionText.text, rules)
+val parsed = parsedMap.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+barcodeScanner.process(image)
+.addOnSuccessListener { barcodes ->
+val codes = barcodes.mapNotNull { it.rawValue}
+val sb = StringBuilder()
+sb.append("\n").append(parsed).append("\n\n")
+sb.append("\n")
+sb.append(if (codes.isEmpty()) "未扫到条码" else codes.joinToString("\n"))
+sb.append("\n\n\n").append(visionText.text)
+showResult(visionText.text, parsed, sb.toString())
+maybeLog(source, bitmap, visionText.text, parsedMap, codes)
+}
+.addOnFailureListener { e ->
+showResult(
+visionText.text, parsed,
+"\n$parsed\n\n\n${visionText.text}"
+)
+maybeLog(source, bitmap, visionText.text, parsedMap, emptyList())
+Log.e("LabelScanner", "扫码失败", e)
+}
+}
+.addOnFailureListener { e ->
+tvVerdict.visibility = View.GONE
+tvResult.text = "文字识别失败：${e.message}"
+Log.e("LabelScanner", "OCR 失败", e)
+}
+}
+
+/** 算对比结论：有对比文本返回 true/false，没填返回 null。 */
+private fun verdictFor(fullText: String, parsed: String): Boolean? {
+val target = compareText.trim()
+if (target.isEmpty()) return null
+val haystack = if (onlyParsed) parsed else fullText
+return containsCompare(haystack, target)
+}
+
+/** 显示结果 + 对比结论。对比文本为空时不显示结论条。 */
+private fun showResult(fullText: String, parsed: String, displayText: String) {
+val target = compareText.trim()
+val matched = verdictFor(fullText, parsed)
+if (matched == null) {
+tvVerdict.visibility = View.GONE
+} else {
+tvVerdict.visibility = View.VISIBLE
+tvVerdict.text = if (matched) "✅ 包含 $target" else "❌ 不包含 $target"
+tvVerdict.setBackgroundColor(
+if (matched) 0xFFC8E6C9.toInt() else 0xFFFFCDD2.toInt()
+)
+}
+tvResult.text = displayText
+}
+
+/**
+ * 记一条日志：只有对比文本非空（即有结论）才记。
+ * 实时模式额外去重：结论和解析内容都没变就不记。
+ * 写文件在后台线程做，不卡界面。
+ */
+private fun maybeLog(
+source: String, bitmap: Bitmap?, fullText: String,
+parsedMap: Map<String, String>, barcodes: List<String>
+) {
+if (!LogStore.isEnabled(this)) return
+val parsed = parsedMap.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+val verdict = verdictFor(fullText, parsed) ?: return
+if (source == "实时") {
+if (verdict == lastLoggedVerdict && parsed == lastLoggedParsed) return
+lastLoggedVerdict = verdict
+lastLoggedParsed = parsed
+}
+logNow(source, bitmap, fullText, parsedMap, barcodes, verdict)
+}
+
+private fun logNow(
+source: String, bitmap: Bitmap?, fullText: String,
+parsedMap: Map<String, String>, barcodes: List<String>, verdict: Boolean
+) {
+val target = compareText.trim()
+val verdictText = if (verdict) "包含" else "不包含"
+val ctx = this
+logExecutor.execute {
+LogStore.append(ctx, source, parsedMap, barcodes, target, verdictText, fullText, bitmap)
+}
+}
+
+private fun containsCompare(haystack: String, target: String): Boolean {
+var h = haystack
+var t = target
+if (ignoreSpaceHyphen) {
+h = h.replace(" ", "").replace("-", "")
+t = t.replace(" ", "").replace("-", "")
+}
+if (!caseSensitive) {
+h = h.uppercase()
+t = t.uppercase()
+}
+return h.contains(t)
+}
+
+private fun uriToBitmap(uri: Uri): Bitmap? {
+// 大图先缩到最长边 2048，避免 OOM，也够 OCR 用
+val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes()}?: return null
+val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true}
+BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+var sample = 1
+val maxSide = maxOf(opts.outWidth, opts.outHeight)
+while (maxSide / sample > 2048) sample *= 2
+return BitmapFactory.decodeByteArray(
+bytes, 0, bytes.size,
+BitmapFactory.Options().apply { inSampleSize = sample}
+)
+}
+
+/**
+ * 相机帧（YUV_420_888）转 Bitmap，给实时日志存图用。
+ * 注意：各平面的 rowStride 可能大于宽度，UV 也可能有像素间隔，
+ * 所以按行拷、按 stride 取，不能直接把整个 buffer 拼起来。
+ */
+private fun imageProxyToBitmap(proxy: ImageProxy): Bitmap? {
+val image = proxy.image ?: return null
+val width = image.width
+val height = image.height
+val yPlane = image.planes[0]
+val uPlane = image.planes[1]
+val vPlane = image.planes[2]
+val yBuffer = yPlane.buffer
+val uBuffer = uPlane.buffer
+val vBuffer = vPlane.buffer
+val nv21 = ByteArray(width * height * 3 / 2)
+// Y 平面：逐行拷，跳过每行末尾的 padding
+var pos = 0
+for (row in 0 until height) {
+yBuffer.position(row * yPlane.rowStride)
+yBuffer.get(nv21, pos, width)
+pos += width
+}
+// UV 平面：NV21 要求 V、U 交错，按各自 stride 逐点取
+val uvHeight = height / 2
+for (row in 0 until uvHeight) {
+for (col in 0 until width / 2) {
+val vIndex = row * vPlane.rowStride + col * vPlane.pixelStride
+val uIndex = row * uPlane.rowStride + col * uPlane.pixelStride
+nv21[pos++] = vBuffer.get(vIndex)
+nv21[pos++] = uBuffer.get(uIndex)
+}
+}
+val yuvImage = YuvImage(nv21, ImageFormat.NV21, width, height, null)
+val out = ByteArrayOutputStream()
+if (!yuvImage.compressToJpeg(Rect(0, 0, width, height), 85, out)) return null
+val bytes = out.toByteArray()
+var bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size) ?: return null
+// 相机帧可能是横着的，按 rotationDegrees 转正再存
+val rotation = proxy.imageInfo.rotationDegrees
+if (rotation != 0) {
+val matrix = Matrix()
+matrix.postRotate(rotation.toFloat())
+bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
+}
+return bmp
+}
+
+// ================= 实时相机模式：CameraX + ML Kit =================
+
+private fun startCamera(takePhotoAfterStart: Boolean = false) {
+captureAfterStart = takePhotoAfterStart
+val future = ProcessCameraProvider.getInstance(this)
+future.addListener({
+cameraProvider = future.get()
+val preview = Preview.Builder().build().also {
+it.setSurfaceProvider(previewView.surfaceProvider)
+}
+imageCapture = ImageCapture.Builder()
+.setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+.build()
+// KEEP_ONLY_LATEST：只分析最新一帧，旧帧直接丢，不积压
+val analysis = ImageAnalysis.Builder()
+.setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+.build()
+.also { it.setAnalyzer(cameraExecutor, LabelAnalyzer())}
+
+try {
+cameraProvider?.unbindAll()
+cameraProvider?.bindToLifecycle(
+this, CameraSelector.DEFAULT_BACK_CAMERA,
+preview, imageCapture, analysis
+)
+isScanning = true
+btnCamera.text = "停止识别"
+tvResult.text = "相机已启动，把标签对准画面……"
+if (captureAfterStart) {
+captureAfterStart = false
+// 等预览稳定一下再拍，避免第一帧还是黑的
+previewView.postDelayed({ takePhoto()}, 500)
+}
+} catch (e: Exception) {
+Toast.makeText(this, "相机启动失败：${e.message}", Toast.LENGTH_SHORT).show()
+Log.e("LabelScanner", "bind 失败", e)
+}
+}, ContextCompat.getMainExecutor(this))
+}
+
+private fun stopCamera() {
+cameraProvider?.unbindAll()
+imageCapture = null
+isScanning = false
+btnCamera.text = "开始实时识别"
+}
+
+/** 每帧都会调 analyze()，必须：节流 + 处理完一定 close(imageProxy)，否则相机卡死。 */
+private inner class LabelAnalyzer: ImageAnalysis.Analyzer {
+override fun analyze(imageProxy: ImageProxy) {
+if (!isScanning) { imageProxy.close(); return}
+// 700ms 节流：识别一张约 200~400ms，太密会排队、发热、还看不清结果
+val now = System.currentTimeMillis()
+if (now - lastAnalyzedMs < 700) { imageProxy.close(); return}
+lastAnalyzedMs = now
+
+val mediaImage = imageProxy.image?: run { imageProxy.close(); return}
+val image = InputImage.fromMediaImage(
+mediaImage, imageProxy.imageInfo.rotationDegrees
+)
+textRecognizer.process(image)
+.addOnSuccessListener { visionText ->
+if (visionText.text.isNotBlank()) {
+val rules = ConfigStore.load(this@MainActivity)
+val parsedMap = ConfigStore.parseMap(visionText.text, rules)
+val parsed = parsedMap.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+runOnUiThread {
+showResult(
+visionText.text, parsed,
+"\n$parsed\n\n\n${visionText.text}"
+)
+}
+// 实时日志：有结论且内容变化才记，顺手把当前帧存下来。
+// 注意：转 Bitmap 必须在 imageProxy.close() 之前做，所以在这里同步转。
+val verdict = verdictFor(visionText.text, parsed)
+if (verdict != null && LogStore.isEnabled(this@MainActivity)) {
+if (verdict != lastLoggedVerdict || parsed != lastLoggedParsed) {
+val bmp = try { imageProxyToBitmap(imageProxy) } catch (e: Exception) { null }
+lastLoggedVerdict = verdict
+lastLoggedParsed = parsed
+logNow("实时", bmp, visionText.text, parsedMap, emptyList(), verdict)
+}
+}
+}
+}
+.addOnFailureListener { e -> Log.e("LabelScanner", "实时 OCR 失败", e)}
+// 无论成功失败都要 close，否则下一帧进不来
+.addOnCompleteListener { imageProxy.close()}
+}
+}
+
+override fun onDestroy() {
+super.onDestroy()
+textRecognizer.close()
+barcodeScanner.close()
+cameraExecutor.shutdown()
+logExecutor.shutdown()
+}
+}

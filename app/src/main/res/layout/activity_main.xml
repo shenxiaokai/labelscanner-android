@@ -159,4 +159,14 @@
             android:text="点“相册选图”选一张标签照片，或点“拍照识别” / “开始实时识别”用相机对准标签。"
             android:textSize="15sp" />
     </ScrollView>
+
+<!-- 底部版本号：方便区分装的是哪个版本 -->
+<TextView
+android:id="@+id/tvVersion"
+android:layout_width="match_parent"
+android:layout_height="wrap_content"
+android:layout_marginTop="4dp"
+android:gravity="center"
+android:textColor="#999999"
+android:textSize="12sp" />
 </LinearLayout>

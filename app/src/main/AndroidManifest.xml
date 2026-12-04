@@ -31,6 +31,10 @@
             android:name=".ImageWallActivity"
             android:exported="false"
             android:label="图片墙" />
+        <activity
+            android:name=".DiagLogActivity"
+            android:exported="false"
+            android:label="诊断日志" />
         <!-- 历史页导出 CSV 用：把应用私有目录的日志文件分享出去 -->
         <provider
             android:name="androidx.core.content.FileProvider"

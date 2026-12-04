@@ -42,6 +42,7 @@
             android:layout_weight="1"
             android:hint="对比文本（留空不比对），如 14D20261028"
             android:inputType="text"
+            android:imeOptions="actionDone"
             android:textSize="14sp" />
 
         <Button
@@ -60,6 +61,7 @@
             android:id="@+id/cbCaseSensitive"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:focusable="false"
             android:text="区分大小写"
             android:textSize="13sp" />
 
@@ -67,6 +69,7 @@
             android:id="@+id/cbIgnoreSpaceHyphen"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:focusable="false"
             android:text="忽略空格和横杠"
             android:textSize="13sp" />
 
@@ -74,6 +77,7 @@
             android:id="@+id/cbOnlyParsed"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:focusable="false"
             android:text="仅比对解析字段"
             android:textSize="13sp" />
     </LinearLayout>
@@ -84,8 +88,13 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="4dp"
-        android:padding="8dp"
-        android:textSize="16sp"
+        android:paddingTop="14dp"
+        android:paddingBottom="14dp"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp"
+        android:textSize="22sp"
+        android:textStyle="bold"
+        android:gravity="center"
         android:visibility="gone" />
 
     <LinearLayout

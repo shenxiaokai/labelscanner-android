@@ -59,6 +59,7 @@ class MainActivity: AppCompatActivity() {
 private lateinit var previewView: PreviewView
 private lateinit var tvResult: TextView
 private lateinit var tvVerdict: TextView
+private lateinit var tvVersion: TextView
 private lateinit var btnGallery: Button
 private lateinit var btnPhoto: Button
 private lateinit var btnCamera: Button
@@ -108,6 +109,7 @@ private var soundCorrect = 0
 private var soundIncorrect = 0
 private var soundsLoaded = 0
 private var lastSpokenVerdict: Boolean? = null
+private var lastAnnouncedTarget: String? = null
 
 // ---- 可拖动分隔线：调预览区和下面区域的大小，位置存本地 ----
 private lateinit var dragHandle: View
@@ -134,7 +136,7 @@ val gap = now - lastCompareChangeMs
 if (raw.contains("\n") || raw.contains("\r")) {
 val end = minOf(changeStart + changeCount, raw.length)
 val newPart = if (changeStart < raw.length) raw.substring(changeStart, end).replace("\n", "").replace("\r", "") else ""
-if (newPart.isNotEmpty() && (scanArmed || (gap > 800 && newPart.length >= 2))) {
+if (newPart.isNotEmpty() && (scanArmed || gap > 800)) {
 // 新的一枪：只保留这次新进来的条码，旧文本清掉；新物品，语音去重清零
 lastSpokenVerdict = null
 setCompareTextProgrammatic(newPart)
@@ -156,9 +158,9 @@ lastCompareChangeMs = now
 prefs.edit().putString("compare_text", raw).apply()
 return
 }
-// 新的一枪：已武装，或（没武装但停了 800ms 以上、且这次一下子多进 2 个字符以上）
+// 新的一枪：已武装，或停了 800ms 以上（同一条码的字符是几毫秒内连续进来的，两次扫描之间一定超过 800ms；不再看 changeCount，枪逐字送数据时每个变化只有 1 个字符）
 val isNewScan = raw.isNotEmpty() &&
-(scanArmed || (gap > 800 && changeCount >= 2))
+(scanArmed || gap > 800)
 if (isNewScan) {
 val end = minOf(changeStart + changeCount, raw.length)
 val newPart = if (changeStart < raw.length) raw.substring(changeStart, end) else raw
@@ -219,6 +221,17 @@ setContentView(R.layout.activity_main)
 previewView = findViewById(R.id.previewView)
 tvResult = findViewById(R.id.tvResult)
 tvVerdict = findViewById(R.id.tvVerdict)
+tvVersion = findViewById(R.id.tvVersion)
+// 底部显示版本号，方便区分装的是哪个版本
+val versionName = try {
+if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+packageManager.getPackageInfo(packageName, PackageManager.PackageInfoFlags.of(0)).versionName
+} else {
+@Suppress("DEPRECATION")
+packageManager.getPackageInfo(packageName, 0).versionName
+}
+} catch (e: Exception) { null } ?: "?"
+tvVersion.text = "版本 v$versionName"
 btnGallery = findViewById(R.id.btnGallery)
 btnPhoto = findViewById(R.id.btnPhoto)
 btnCamera = findViewById(R.id.btnCamera)
@@ -382,13 +395,14 @@ sb.append("\n").append(parsed).append("\n\n")
 sb.append("\n")
 sb.append(if (codes.isEmpty()) "未扫到条码" else codes.joinToString("\n"))
 sb.append("\n\n\n").append(visionText.text)
-showResult(visionText.text, parsed, sb.toString())
+showResult(visionText.text, parsed, sb.toString(), true)
 maybeLog(source, bitmap, visionText.text, parsedMap, codes)
 }
 .addOnFailureListener { e ->
 showResult(
 visionText.text, parsed,
-"\n$parsed\n\n\n${visionText.text}"
+"\n$parsed\n\n\n${visionText.text}",
+true
 )
 maybeLog(source, bitmap, visionText.text, parsedMap, emptyList())
 Log.e("LabelScanner", "扫码失败", e)
@@ -410,7 +424,7 @@ return containsCompare(haystack, target)
 }
 
 /** 显示结果 + 对比结论。对比文本为空时不显示结论条。 */
-private fun showResult(fullText: String, parsed: String, displayText: String) {
+private fun showResult(fullText: String, parsed: String, displayText: String, forceSpeak: Boolean = false) {
 val target = compareText.trim()
 val matched = verdictFor(fullText, parsed)
 if (matched == null) {
@@ -422,7 +436,7 @@ tvVerdict.text = if (matched) "✅ 包含 $target" else "❌ 不包含 $target"
 tvVerdict.setBackgroundColor(
 if (matched) 0xFFC8E6C9.toInt() else 0xFFFFCDD2.toInt()
 )
-speakVerdict(matched)
+speakVerdict(matched, forceSpeak)
 }
 tvResult.text = displayText
 }
@@ -693,10 +707,13 @@ val dp = (heightPx / resources.displayMetrics.density).toInt()
 prefs.edit().putInt("preview_height_dp", dp).apply()
 }
 
-private fun speakVerdict(matched: Boolean) {
+private fun speakVerdict(matched: Boolean, force: Boolean = false) {
 if (!voiceEnabled || soundsLoaded < 2) return
-if (lastSpokenVerdict == matched) return
+val target = compareText.trim()
+// 按“对比文本 + 结论”去重：结论变了或换了新条码都播；拍照/相册强制播；实时模式同一件东西不刷屏
+if (!force && lastSpokenVerdict == matched && lastAnnouncedTarget == target) return
 lastSpokenVerdict = matched
+lastAnnouncedTarget = target
 val soundId = if (matched) soundCorrect else soundIncorrect
 if (soundId != 0) soundPool?.play(soundId, 1f, 1f, 1, 0, 1f)
 }

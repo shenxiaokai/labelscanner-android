@@ -176,13 +176,18 @@ prefs.edit().putString("compare_text", raw).apply()
 }
 }
 
-// 代码里改对比文本用这个：先摘掉监听再设值，避免触发上面的清空逻辑。
+// 代码里改对比文本用这个：直接在原 Editable 里原地改，不调 setText、不换 Editable 对象，
+// 扫码枪正在输入时不断开它的输入连接；replace 会再次触发 TextWatcher，靠 updatingCompare 挡住重入调用。
 private fun setCompareTextProgrammatic(text: String) {
-updatingCompare = true
-etCompare.removeTextChangedListener(compareWatcher)
-etCompare.setText(text)
+val editable = etCompare.text
+if (editable.toString() == text) {
 etCompare.setSelection(text.length)
-etCompare.addTextChangedListener(compareWatcher)
+prefs.edit().putString("compare_text", text).apply()
+return
+}
+updatingCompare = true
+editable.replace(0, editable.length, text)
+etCompare.setSelection(text.length)
 updatingCompare = false
 prefs.edit().putString("compare_text", text).apply()
 }
@@ -279,7 +284,7 @@ cbOnlyParsed.setOnCheckedChangeListener { _, v ->
 prefs.edit().putBoolean("compare_only_parsed", v).apply()
 }
 findViewById<Button>(R.id.btnClearCompare).setOnClickListener {
-etCompare.setText("")
+etCompare.text.clear()
 tvVerdict.visibility = View.GONE
 }
 

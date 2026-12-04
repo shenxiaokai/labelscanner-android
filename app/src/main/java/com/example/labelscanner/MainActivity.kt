@@ -131,6 +131,7 @@ val raw = s.toString()
 if (raw.contains("\n") || raw.contains("\r")) {
 val cleaned = raw.replace("\n", "").replace("\r", "")
 scanArmed = true
+etCompare.post { etCompare.requestFocus() }
 setCompareTextProgrammatic(cleaned)
 lastCompareChangeMs = System.currentTimeMillis()
 return
@@ -231,9 +232,14 @@ cbCaseSensitive.isChecked = caseSensitive
 cbIgnoreSpaceHyphen.isChecked = ignoreSpaceHyphen
 cbOnlyParsed.isChecked = onlyParsed
 etCompare.addTextChangedListener(compareWatcher)
+// 扫码枪后缀键拦截：回车和 Tab 都吃掉（按下抬起都返回 true），不让它们按默认行为挪焦点；
+// 回车或 Tab 都当作扫完一枪记武装，武装后立刻把焦点拉回对比文本框
 etCompare.setOnKeyListener { _, keyCode, event ->
-if (keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN) {
+if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_TAB) {
+if (event.action == KeyEvent.ACTION_DOWN) {
 scanArmed = true
+etCompare.post { etCompare.requestFocus() }
+}
 true
 } else false
 }
@@ -269,7 +275,7 @@ soundPool = SoundPool.Builder()
 .setMaxStreams(1)
 .setAudioAttributes(
 AudioAttributes.Builder()
-.setUsage(AudioAttributes.USAGE_NOTIFICATION)
+.setUsage(AudioAttributes.USAGE_MEDIA)
 .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
 .build()
 )

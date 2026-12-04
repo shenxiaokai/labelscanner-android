@@ -65,6 +65,7 @@ private lateinit var btnPhoto: Button
 private lateinit var btnCamera: Button
 private lateinit var btnSettings: Button
 private lateinit var btnHistory: Button
+private lateinit var btnDiagLog: Button
 private lateinit var etCompare: EditText
 private lateinit var cbCaseSensitive: CheckBox
 private lateinit var cbIgnoreSpaceHyphen: CheckBox
@@ -125,6 +126,7 @@ override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: 
 override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
 changeStart = start
 changeCount = count
+DiagLog.log(this@MainActivity, "WATCHER", "onTextChanged start=$start before=$before count=$count text=[${s.toString()}]")
 }
 override fun afterTextChanged(s: Editable?) {
 if (updatingCompare) return
@@ -137,6 +139,7 @@ if (raw.contains("\n") || raw.contains("\r")) {
 val end = minOf(changeStart + changeCount, raw.length)
 val newPart = if (changeStart < raw.length) raw.substring(changeStart, end).replace("\n", "").replace("\r", "") else ""
 if (newPart.isNotEmpty() && (scanArmed || gap > 800)) {
+DiagLog.log(this@MainActivity, "WATCHER", "换行分支-新一枪 newPart=[$newPart] raw=[$raw] gap=$gap armed=$scanArmed start=$changeStart count=$changeCount")
 // 新的一枪：只保留这次新进来的条码，旧文本清掉；新物品，语音去重清零
 lastSpokenVerdict = null
 setCompareTextProgrammatic(newPart)
@@ -144,6 +147,7 @@ scanArmed = true
 } else {
 // 换行符单独进来（只有回车后缀）：去掉它并武装
 val cleaned = raw.replace("\n", "").replace("\r", "")
+DiagLog.log(this@MainActivity, "WATCHER", "换行分支-仅回车 cleaned=[$cleaned] raw=[$raw] gap=$gap armed=$scanArmed")
 scanArmed = true
 setCompareTextProgrammatic(cleaned)
 }
@@ -153,6 +157,7 @@ return
 }
 // 纯删除（退格）：是手动改字，不是新一枪，解除武装
 if (changeCount == 0) {
+DiagLog.log(this@MainActivity, "WATCHER", "纯删除 raw=[$raw] gap=$gap armed=$scanArmed")
 scanArmed = false
 lastCompareChangeMs = now
 prefs.edit().putString("compare_text", raw).apply()
@@ -164,6 +169,7 @@ val isNewScan = raw.isNotEmpty() &&
 if (isNewScan) {
 val end = minOf(changeStart + changeCount, raw.length)
 val newPart = if (changeStart < raw.length) raw.substring(changeStart, end) else raw
+DiagLog.log(this@MainActivity, "WATCHER", "新一枪 newPart=[$newPart] raw=[$raw] gap=$gap armed=$scanArmed start=$changeStart count=$changeCount")
 // 新一枪替换了对比文本，也是新物品，语音去重清零
 lastSpokenVerdict = null
 scanArmed = false
@@ -171,6 +177,7 @@ setCompareTextProgrammatic(newPart)
 lastCompareChangeMs = now
 return
 }
+DiagLog.log(this@MainActivity, "WATCHER", "普通保存 raw=[$raw] gap=$gap armed=$scanArmed isNewScan=$isNewScan")
 lastCompareChangeMs = now
 prefs.edit().putString("compare_text", raw).apply()
 }
@@ -180,9 +187,13 @@ prefs.edit().putString("compare_text", raw).apply()
 // 扫码枪正在输入时不断开它的输入连接；replace 会再次触发 TextWatcher，靠 updatingCompare 挡住重入调用。
 private fun setCompareTextProgrammatic(text: String) {
 val editable = etCompare.text
+val beforeLen = editable.length
+val beforeStart = etCompare.selectionStart
+val beforeEnd = etCompare.selectionEnd
 if (editable.toString() == text) {
 etCompare.setSelection(text.length)
 prefs.edit().putString("compare_text", text).apply()
+DiagLog.log(this, "SET", "目标=[$text] 内容相同仅移光标 改前长度=$beforeLen 光标=[$beforeStart,$beforeEnd]->[${etCompare.selectionStart},${etCompare.selectionEnd}]")
 return
 }
 updatingCompare = true
@@ -190,6 +201,7 @@ editable.replace(0, editable.length, text)
 etCompare.setSelection(text.length)
 updatingCompare = false
 prefs.edit().putString("compare_text", text).apply()
+DiagLog.log(this, "SET", "目标=[$text] 改前长度=$beforeLen 改后长度=${editable.length} 光标=[$beforeStart,$beforeEnd]->[${etCompare.selectionStart},${etCompare.selectionEnd}]")
 }
 
 // ---- 1. 相册选图 ----
@@ -242,6 +254,7 @@ btnPhoto = findViewById(R.id.btnPhoto)
 btnCamera = findViewById(R.id.btnCamera)
 btnSettings = findViewById(R.id.btnSettings)
 btnHistory = findViewById(R.id.btnHistory)
+btnDiagLog = findViewById(R.id.btnDiagLog)
 etCompare = findViewById(R.id.etCompare)
 cbCaseSensitive = findViewById(R.id.cbCaseSensitive)
 cbIgnoreSpaceHyphen = findViewById(R.id.cbIgnoreSpaceHyphen)
@@ -269,6 +282,7 @@ etCompare.setOnKeyListener { _, keyCode, event ->
 if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_TAB) {
 if (event.action == KeyEvent.ACTION_DOWN) {
 scanArmed = true
+DiagLog.log(this, "KEY", "OnKeyListener 回车/Tab按下 keyCode=$keyCode scanArmed=true")
 etCompare.post { etCompare.requestFocus() }
 }
 true
@@ -300,6 +314,9 @@ startActivity(Intent(this, SettingsActivity::class.java))
 btnHistory.setOnClickListener {
 startActivity(Intent(this, HistoryActivity::class.java))
 }
+btnDiagLog.setOnClickListener {
+startActivity(Intent(this, DiagLogActivity::class.java))
+}
 
 // 语音播报：预录音，加载是异步的，两个都加载完才能播
 soundPool = SoundPool.Builder()
@@ -316,6 +333,37 @@ if (status == 0) soundsLoaded++
 }
 soundCorrect = soundPool?.load(this, R.raw.voice_correct, 1) ?: 0
 soundIncorrect = soundPool?.load(this, R.raw.voice_incorrect, 1) ?: 0
+}
+
+// ---- v2.1：字符按键拦截改 post 排队插入——枪的大写字母（Shift+T 这类）走按键事件，比数字的 commitText 先处理会抢跑到最前面；拦下来改 post 排到队尾，等前面的数字先进去了再插，顺序就对了。回车/Tab 放行（走 OnKeyListener 武装），Shift 这类 unicodeChar==0 的键也放行 ----
+override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+val actionName = when (event.action) {
+KeyEvent.ACTION_DOWN -> "DOWN"
+KeyEvent.ACTION_UP -> "UP"
+else -> "ACT${event.action}"
+}
+val shiftDown = (event.metaState and KeyEvent.META_SHIFT_ON) != 0 ||
+(event.metaState and KeyEvent.META_SHIFT_LEFT_ON) != 0 ||
+(event.metaState and KeyEvent.META_SHIFT_RIGHT_ON) != 0
+val beforeStart = if (::etCompare.isInitialized) etCompare.selectionStart else -1
+val beforeEnd = if (::etCompare.isInitialized) etCompare.selectionEnd else -1
+if (event.action == KeyEvent.ACTION_DOWN && event.unicodeChar != 0 && event.keyCode != KeyEvent.KEYCODE_ENTER && event.keyCode != KeyEvent.KEYCODE_TAB) {
+val ch = event.unicodeChar.toChar()
+DiagLog.log(this, "KEYPOST", "拦截字符=[$ch] keyCode=${event.keyCode} unicodeChar=${event.unicodeChar} eventTime=${event.eventTime} 已拦截改 post 插入")
+if (::etCompare.isInitialized) {
+etCompare.post {
+etCompare.text.append(ch)
+etCompare.setSelection(etCompare.text.length)
+}
+}
+DiagLog.log(this, "KEY", "action=$actionName keyCode=${event.keyCode} unicodeChar=${event.unicodeChar} shift=$shiftDown meta=${event.metaState} eventTime=${event.eventTime} selBefore=[$beforeStart,$beforeEnd] selAfter=[$beforeStart,$beforeEnd] handled=true")
+return true
+}
+val handled = super.dispatchKeyEvent(event)
+val afterStart = if (::etCompare.isInitialized) etCompare.selectionStart else -1
+val afterEnd = if (::etCompare.isInitialized) etCompare.selectionEnd else -1
+DiagLog.log(this, "KEY", "action=$actionName keyCode=${event.keyCode} unicodeChar=${event.unicodeChar} shift=$shiftDown meta=${event.metaState} eventTime=${event.eventTime} selBefore=[$beforeStart,$beforeEnd] selAfter=[$afterStart,$afterEnd] handled=$handled")
+return handled
 }
 
 override fun onResume() {

@@ -127,30 +127,43 @@ changeCount = count
 override fun afterTextChanged(s: Editable?) {
 if (updatingCompare) return
 val raw = s.toString()
-// 枪带回车后缀时，进来的会是换行符：去掉它并武装
+val now = System.currentTimeMillis()
+val gap = now - lastCompareChangeMs
+// 枪带回车后缀时，进来的会是换行符：
+// 条码+换行符一次进文本时，先取出这次新进来的部分再判断是不是新的一枪
 if (raw.contains("\n") || raw.contains("\r")) {
+val end = minOf(changeStart + changeCount, raw.length)
+val newPart = if (changeStart < raw.length) raw.substring(changeStart, end).replace("\n", "").replace("\r", "") else ""
+if (newPart.isNotEmpty() && (scanArmed || (gap > 800 && newPart.length >= 2))) {
+// 新的一枪：只保留这次新进来的条码，旧文本清掉；新物品，语音去重清零
+lastSpokenVerdict = null
+setCompareTextProgrammatic(newPart)
+scanArmed = true
+} else {
+// 换行符单独进来（只有回车后缀）：去掉它并武装
 val cleaned = raw.replace("\n", "").replace("\r", "")
 scanArmed = true
-etCompare.post { etCompare.requestFocus() }
 setCompareTextProgrammatic(cleaned)
-lastCompareChangeMs = System.currentTimeMillis()
+}
+etCompare.post { etCompare.requestFocus() }
+lastCompareChangeMs = now
 return
 }
 // 纯删除（退格）：是手动改字，不是新一枪，解除武装
 if (changeCount == 0) {
 scanArmed = false
-lastCompareChangeMs = System.currentTimeMillis()
+lastCompareChangeMs = now
 prefs.edit().putString("compare_text", raw).apply()
 return
 }
-val now = System.currentTimeMillis()
-val gap = now - lastCompareChangeMs
 // 新的一枪：已武装，或（没武装但停了 800ms 以上、且这次一下子多进 2 个字符以上）
 val isNewScan = raw.isNotEmpty() &&
 (scanArmed || (gap > 800 && changeCount >= 2))
 if (isNewScan) {
 val end = minOf(changeStart + changeCount, raw.length)
 val newPart = if (changeStart < raw.length) raw.substring(changeStart, end) else raw
+// 新一枪替换了对比文本，也是新物品，语音去重清零
+lastSpokenVerdict = null
 scanArmed = false
 setCompareTextProgrammatic(newPart)
 lastCompareChangeMs = now

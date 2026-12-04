@@ -144,6 +144,13 @@
             android:layout_height="wrap_content"
             android:layout_weight="1"
             android:text="历史记录" />
+
+        <Button
+            android:id="@+id/btnDiagLog"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="诊断日志" />
     </LinearLayout>
 
     <ScrollView

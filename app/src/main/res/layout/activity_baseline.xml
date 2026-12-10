@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:fitsSystemWindows="true"
+    android:padding="12dp">
+
+    <!-- 基准行：基准条码 + 重设按钮 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="基准："
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/tvBaseline"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:text="（未设定）"
+            android:textSize="16sp"
+            android:singleLine="true"
+            android:ellipsize="end" />
+
+        <Button
+            android:id="@+id/btnResetBaseline"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:focusable="false"
+            android:text="重设" />
+    </LinearLayout>
+
+    <!-- 扫码枪输入框：枪输完以回车结尾；回车就是一次扫描完成 -->
+    <EditText
+        android:id="@+id/etScan"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:hint="用扫码枪扫描条码"
+        android:inputType="text"
+        android:imeOptions="actionDone"
+        android:textSize="14sp" />
+
+    <!-- 统计行：收起列表后也留着 -->
+    <TextView
+        android:id="@+id/tvScanStats"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:text="已扫 0 个 · 0 个不一致"
+        android:textSize="13sp"
+        android:textColor="#666666" />
+
+    <!-- 列表表头：点一下收起/展开 -->
+    <TextView
+        android:id="@+id/tvListHeader"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="?attr/selectableItemBackground"
+        android:paddingTop="8dp"
+        android:paddingBottom="8dp"
+        android:text="扫描记录（0） ▾"
+        android:textSize="14sp" />
+
+    <!-- 列表空的时候显示提示 -->
+    <TextView
+        android:id="@+id/tvScanEmpty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center"
+        android:padding="16dp"
+        android:text="请扫描第一个条码设为基准"
+        android:textColor="#999999"
+        android:textSize="14sp" />
+
+    <ListView
+        android:id="@+id/lvScans"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:dividerHeight="1dp" />
+
+    <!-- 结论条：复用主界面样式，绿=一致，红=不一致 -->
+    <TextView
+        android:id="@+id/tvBaselineVerdict"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:paddingTop="22dp"
+        android:paddingBottom="22dp"
+        android:paddingLeft="8dp"
+        android:paddingRight="8dp"
+        android:textSize="28sp"
+        android:textStyle="bold"
+        android:gravity="center"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/btnBack"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="8dp"
+        android:focusable="false"
+        android:text="返回" />
+</LinearLayout>

@@ -66,6 +66,7 @@ private lateinit var btnCamera: Button
 private lateinit var btnSettings: Button
 private lateinit var btnHistory: Button
 private lateinit var btnDiagLog: Button
+private lateinit var btnBaseline: Button
 private lateinit var etCompare: EditText
 private lateinit var cbCaseSensitive: CheckBox
 private lateinit var cbIgnoreSpaceHyphen: CheckBox
@@ -255,6 +256,7 @@ btnCamera = findViewById(R.id.btnCamera)
 btnSettings = findViewById(R.id.btnSettings)
 btnHistory = findViewById(R.id.btnHistory)
 btnDiagLog = findViewById(R.id.btnDiagLog)
+btnBaseline = findViewById(R.id.btnBaseline)
 etCompare = findViewById(R.id.etCompare)
 cbCaseSensitive = findViewById(R.id.cbCaseSensitive)
 cbIgnoreSpaceHyphen = findViewById(R.id.cbIgnoreSpaceHyphen)
@@ -316,6 +318,9 @@ startActivity(Intent(this, HistoryActivity::class.java))
 }
 btnDiagLog.setOnClickListener {
 startActivity(Intent(this, DiagLogActivity::class.java))
+}
+btnBaseline.setOnClickListener {
+startActivity(Intent(this, BaselineActivity::class.java))
 }
 
 // 语音播报：预录音，加载是异步的，两个都加载完才能播

@@ -6,6 +6,29 @@
     android:fitsSystemWindows="true"
     android:padding="12dp">
 
+    <!-- 后置摄像头防抖检测：只读参数显示，不改任何相机设置 -->
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="后置摄像头防抖检测"
+        android:textSize="14sp"
+        android:textStyle="bold" />
+
+    <TextView
+        android:id="@+id/tvStabVideo"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="视频防抖（EIS）：检测中……"
+        android:textSize="14sp" />
+
+    <TextView
+        android:id="@+id/tvStabOptical"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp"
+        android:text="光学防抖（OIS）：检测中……"
+        android:textSize="14sp" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

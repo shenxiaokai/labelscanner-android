@@ -10,6 +10,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.widget.doAfterTextChanged
 
 /**
  * 字段解析设置页：字段名 / 正则 / 启用开关都能改，可新增、可删除。
@@ -25,6 +26,7 @@ class SettingsActivity : AppCompatActivity() {
     private lateinit var etRetentionDays: EditText
     private lateinit var cbRotate180: CheckBox
     private lateinit var cbVoiceEnabled: CheckBox
+    private lateinit var etSharpnessThreshold: EditText
 
     // 每行 UI 的引用，保存时从这里取值
     private data class RowViews(
@@ -55,6 +57,16 @@ class SettingsActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("label_scanner", MODE_PRIVATE)
         cbRotate180.isChecked = prefs.getBoolean("rotate_180", false)
         cbVoiceEnabled.isChecked = prefs.getBoolean("voice_enabled", false)
+
+        // 清晰度阈值：读上次保存的值，默认 100；改完即时保存，不用等点保存；
+        // 只存能解析出的非负整数，输到一半的空值/非法值忽略（不覆盖上次的值）
+        etSharpnessThreshold = findViewById(R.id.etSharpnessThreshold)
+        etSharpnessThreshold.setText(prefs.getInt("sharpness_threshold", 100).toString())
+        etSharpnessThreshold.doAfterTextChanged { s ->
+            val v = s.toString().trim().toIntOrNull() ?: return@doAfterTextChanged
+            if (v < 0) return@doAfterTextChanged
+            prefs.edit().putInt("sharpness_threshold", v).apply()
+        }
 
         findViewById<Button>(R.id.btnAdd).setOnClickListener {
             addRow(FieldRule("新字段", """关键词:?\s*(.+)"""))
@@ -125,10 +137,12 @@ class SettingsActivity : AppCompatActivity() {
         LogStore.setEnabled(this, cbLogEnabled.isChecked)
         val days = etRetentionDays.text.toString().trim().toIntOrNull() ?: 90
         LogStore.setRetentionDays(this, days.coerceAtLeast(0))
-        // 画面旋转 + 语音播报一起保存
+        // 画面旋转 + 语音播报 + 清晰度阈值一起保存（阈值输入框里改完其实已经即时保存了，这里再存一次防漏）
+        val threshold = etSharpnessThreshold.text.toString().trim().toIntOrNull()?.coerceAtLeast(0) ?: 100
         getSharedPreferences("label_scanner", MODE_PRIVATE).edit()
             .putBoolean("rotate_180", cbRotate180.isChecked)
             .putBoolean("voice_enabled", cbVoiceEnabled.isChecked)
+            .putInt("sharpness_threshold", threshold)
             .apply()
         Thread { LogStore.cleanup(this) }.start()
         Toast.makeText(this, "已保存，共 ${rules.size} 条规则", Toast.LENGTH_SHORT).show()

@@ -89,6 +89,12 @@ private lateinit var logExecutor: ExecutorService
 private var lastLoggedVerdict: Boolean? = null
 private var lastLoggedParsed: String? = null
 
+// ---- 实时防抖 v2.3：结果防抖——连续两次识别到相同解析内容才更新显示 ----
+private var pendingLiveParsed: String? = null
+// ---- 清晰度日志节流：状态变化一定记，其余最多每秒一行 ----
+private var lastSharpLogMs = 0L
+private var lastSharpPassed: Boolean? = null
+
 // ---- 对比配置存在本地，重启 App 还在 ----
 private val prefs by lazy { getSharedPreferences("label_scanner", MODE_PRIVATE)}
 private val compareText: String get() = prefs.getString("compare_text", "")?: ""
@@ -97,6 +103,7 @@ private val ignoreSpaceHyphen: Boolean get() = prefs.getBoolean("compare_ignore"
 private val onlyParsed: Boolean get() = prefs.getBoolean("compare_only_parsed", false)
 private val rotate180: Boolean get() = prefs.getBoolean("rotate_180", false)
 private val voiceEnabled: Boolean get() = prefs.getBoolean("voice_enabled", false)
+private val sharpnessThreshold: Int get() = prefs.getInt("sharpness_threshold", 100)
 
 // ---- 扫码枪自动清空：回车武装 + 800ms 间隔兜底 ----
 private var scanArmed = false
@@ -607,10 +614,71 @@ bmp = Bitmap.createBitmap(bmp, 0, 0, bmp.width, bmp.height, matrix, true)
 return bmp
 }
 
+/**
+ * v2.3 实时防抖：算一帧的清晰度（拉普拉斯方差，值越大越清晰）。
+ * 取 YUV 帧的 Y 平面（灰度），先下采样到宽约 320 再算，只要几毫秒；
+ * 算不出来返回 null，调用处按“通过”处理，不挡识别。
+ * 注意：用绝对位置读 buffer，不动 position；Y 平面行尾可能有 padding，按 rowStride 取。
+ */
+private fun computeSharpness(proxy: ImageProxy): Double? {
+val image = proxy.image ?: return null
+if (image.format != ImageFormat.YUV_420_888) return null
+val yPlane = image.planes.getOrNull(0) ?: return null
+val width = image.width
+val height = image.height
+if (width < 3 || height < 3) return null
+val rowStride = yPlane.rowStride
+val buffer = yPlane.buffer
+// 下采样到宽约 320：步长越大算得越快，320 宽足够判断糊不糊
+val step = maxOf(1, width / 320)
+val cols = width / step
+val rows = height / step
+if (cols < 3 || rows < 3) return null
+// 拉普拉斯：lap = 4*中 - 上 - 下 - 左 - 右（在下采样网格上取邻点）
+var sum = 0.0
+var sumSq = 0.0
+var count = 0
+for (r in 1 until rows - 1) {
+for (c in 1 until cols - 1) {
+val center = (buffer.get(r * step * rowStride + c * step).toInt() and 0xFF).toDouble()
+val up = (buffer.get((r - 1) * step * rowStride + c * step).toInt() and 0xFF).toDouble()
+val down = (buffer.get((r + 1) * step * rowStride + c * step).toInt() and 0xFF).toDouble()
+val left = (buffer.get(r * step * rowStride + (c - 1) * step).toInt() and 0xFF).toDouble()
+val right = (buffer.get(r * step * rowStride + (c + 1) * step).toInt() and 0xFF).toDouble()
+val lap = 4 * center - up - down - left - right
+sum += lap
+sumSq += lap * lap
+count++
+}
+}
+if (count == 0) return null
+val mean = sum / count
+val variance = sumSq / count - mean * mean
+return if (variance.isFinite()) variance else null
+}
+
+/** v2.3：每帧的清晰度记诊断日志（tag SHARP），节流——状态变化一定记，其余最多每秒一行，避免把日志写爆。DiagLog 只在主线程调，这里从分析线程 post 过去。 */
+private fun logSharpThrottled(sharpness: Double?, threshold: Int, passed: Boolean) {
+val now = System.currentTimeMillis()
+val stateChanged = lastSharpPassed != null && lastSharpPassed != passed
+if (!stateChanged && now - lastSharpLogMs < 1000) return
+lastSharpLogMs = now
+lastSharpPassed = passed
+val valueText = sharpness?.toInt()?.toString() ?: "?"
+val result = if (passed) "通过" else "跳过"
+runOnUiThread {
+DiagLog.log(this, "SHARP", "清晰度=$valueText 阈值=$threshold $result")
+}
+}
+
 // ================= 实时相机模式：CameraX + ML Kit =================
 
 private fun startCamera(takePhotoAfterStart: Boolean = false) {
 captureAfterStart = takePhotoAfterStart
+// v2.3：新一轮实时识别，结果防抖和清晰度日志状态都清零，别拿上一轮的旧内容确认
+pendingLiveParsed = null
+lastSharpPassed = null
+lastSharpLogMs = 0L
 val future = ProcessCameraProvider.getInstance(this)
 future.addListener({
 cameraProvider = future.get()
@@ -653,12 +721,21 @@ cameraProvider?.unbindAll()
 imageCapture = null
 isScanning = false
 btnCamera.text = "开始实时识别"
+// v2.3：停了就清结果防抖，下一轮重新攒两次确认
+pendingLiveParsed = null
 }
 
 /** 每帧都会调 analyze()，必须：节流 + 处理完一定 close(imageProxy)，否则相机卡死。 */
 private inner class LabelAnalyzer: ImageAnalysis.Analyzer {
 override fun analyze(imageProxy: ImageProxy) {
 if (!isScanning) { imageProxy.close(); return}
+// v2.3 挑帧：每帧先算清晰度，糊的直接跳过，不跑 OCR、不更新结果、不清空上一次的好结果；
+// 算不出来（拿不到 Y 平面）按通过处理，不挡识别。跳过不更新 lastAnalyzedMs，下一帧继续评估。
+val sharpness = try { computeSharpness(imageProxy) } catch (e: Exception) { null }
+val threshold = sharpnessThreshold
+val sharpPassed = sharpness == null || sharpness >= threshold
+logSharpThrottled(sharpness, threshold, sharpPassed)
+if (!sharpPassed) { imageProxy.close(); return}
 // 700ms 节流：识别一张约 200~400ms，太密会排队、发热、还看不清结果
 val now = System.currentTimeMillis()
 if (now - lastAnalyzedMs < 700) { imageProxy.close(); return}
@@ -674,6 +751,12 @@ if (visionText.text.isNotBlank()) {
 val rules = ConfigStore.load(this@MainActivity)
 val parsedMap = ConfigStore.parseMap(visionText.text, rules)
 val parsed = parsedMap.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+// v2.3 结果防抖：连续两次识别到相同解析内容，才更新显示和结论；
+// 单次不一样的结果先攒着不覆盖（多等一帧确认，换结果不乱跳）；糊帧被跳过，不会打断攒着的那次。
+if (parsed != pendingLiveParsed) {
+pendingLiveParsed = parsed
+return@addOnSuccessListener
+}
 runOnUiThread {
 showResult(
 visionText.text, parsed,
